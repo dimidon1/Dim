@@ -145,24 +145,37 @@ bot = Bot()
 
 
 @bot.tree.command(name="simple", description="Apuestas simples con mejor valor")
-@app_commands.describe(liga="Filtro opcional: liga o equipo (ej: premier, madrid)", cantidad="1-10")
-async def simple(i: discord.Interaction, liga: str = "", cantidad: int = 5):
+@app_commands.describe(presupuesto="Cuánto dinero quieres meter en total (ej: 100)",
+                       liga="Filtro opcional: liga o equipo (ej: premier, madrid)", cantidad="1-10")
+async def simple(i: discord.Interaction, presupuesto: float = 0, liga: str = "", cantidad: int = 5):
     await i.response.defer(thinking=True)
     cs = [c for c in build_candidates(await load_events()) if filt(c, liga) and c["fair"] >= 0.40]
     cs.sort(key=lambda c: c["edge"], reverse=True)
     if not cs:
         return await i.followup.send("No encontré valor claro ahora. Mejor no apostar hoy.")
+    picks = cs[:max(1, min(cantidad, 10))]
+    total_w = sum(c["edge"] for c in picks)
     out = ["**Simples con valor**"]
-    for c in cs[:max(1, min(cantidad, 10))]:
+    gana_todo = esperado = gastado = 0
+    for c in picks:
+        if presupuesto > 0:   # reparte tu dinero segun la ventaja de cada apuesta
+            stake = round(presupuesto * c["edge"] / total_w, 2)
+        else:
+            stake = stake_for(c["fair"], c["price"])
+        cobro = stake * c["price"]
+        gastado += stake; gana_todo += cobro; esperado += stake * c["fair"] * c["price"]
         out.append(f"\n**{c['game']}** ({c['league'].replace('soccer_', '')})\n"
                    f"{c['market']}: **{c['pick']}** @ {c['price']} en {c['book']}\n"
-                   f"Prob. justa {c['fair']:.0%} | Ventaja {c['edge']:.1%} | Apuesta sugerida: ${stake_for(c['fair'], c['price'])}")
+                   f"Prob. justa {c['fair']:.0%} | Ventaja {c['edge']:.1%}\n"
+                   f"Metes ${stake:.2f} → cobras ${cobro:.2f} (ganancia ${cobro - stake:.2f})")
+    out.append(f"\n**Resumen:** inviertes ${gastado:.2f}. Si ganas TODAS cobras ${gana_todo:.2f}. "
+               f"Retorno esperado promedio: ${esperado:.2f}. Puedes perder todo, apuesta solo lo que puedas perder.")
     await i.followup.send("\n".join(out)[:1990])
 
 
 @bot.tree.command(name="parlay", description="Parlay corto (2-3 patas) con valor")
-@app_commands.describe(patas="2 o 3", liga="Filtro opcional")
-async def parlay(i: discord.Interaction, patas: int = 3, liga: str = ""):
+@app_commands.describe(presupuesto="Cuánto quieres meter al parlay (ej: 20)", patas="2 o 3", liga="Filtro opcional")
+async def parlay(i: discord.Interaction, presupuesto: float = 0, patas: int = 3, liga: str = ""):
     await i.response.defer(thinking=True)
     patas = max(2, min(patas, 3))
     pool = [c for c in build_candidates(await load_events()) if filt(c, liga) and c["fair"] >= 0.55]
@@ -181,7 +194,9 @@ async def parlay(i: discord.Interaction, patas: int = 3, liga: str = ""):
         return await i.followup.send("No hay combinaciones con valor ahora. Mejor esperar.")
     out = [f"**Parlays de {patas} patas**"]
     for ev, p, o, combo in best[:3]:
-        out.append(f"\n__Cuota {o:.2f} | Prob. {p:.0%} | EV {ev:+.1%} | Apuesta ${stake_for(p, o)}__")
+        stake = presupuesto if presupuesto > 0 else stake_for(p, o)
+        out.append(f"\n__Cuota {o:.2f} | Prob. {p:.0%} | EV {ev:+.1%}__\n"
+                   f"Metes ${stake:.2f} → cobras ${stake * o:.2f} (ganancia ${stake * (o - 1):.2f})")
         for c in combo:
             out.append(f"- {c['game']}: **{c['pick']}** ({c['market']}) @ {c['price']} {c['book']}")
     await i.followup.send("\n".join(out)[:1990])
